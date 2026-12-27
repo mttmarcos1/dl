@@ -72,6 +72,7 @@ function hero(ex, back) {
   return `<div class="exhero ${low} ${film ? 'film' : ''}" data-media="${back}:${ex.id}:${film ? 1 : 0}">${bodyPair([ex.muscle], ex.secondary)}${film}${v ? `<button class="watch" ${act('sheet', 'video')} aria-label="Abrir vídeo com controles">${film ? '' : icon('play')}</button>` : ''}${nav}</div>`;
 }
 const openEx = () => BY_ID[ui.ex || s.active?.exercises[ui.work]?.id];
+document.addEventListener('canplay', (ev) => { const v = ev.target; if (v.dataset?.from !== undefined && v.paused) v.play().catch(() => {}); }, true);
 document.addEventListener('ended', (ev) => { const v = ev.target; if (v.dataset?.from !== undefined) { v.currentTime = +v.dataset.from; v.play().catch(() => {}); } }, true);
 document.addEventListener('error', (ev) => { if (ev.target.tagName === 'VIDEO') { ev.target.closest('.exhero')?.classList.remove('film'); ev.target.closest('.player')?.insertAdjacentHTML('beforeend', '<p class="muted small">O vídeo não abriu. Confira sua internet.</p>'); ev.target.remove(); } }, true);
 
