@@ -222,10 +222,12 @@ track.addEventListener('loadedmetadata', seekRest);
 function syncRest() {
   const a = s.active, end = a?.restEnd || 0, left = (end - Date.now()) / 1000;
   if (a?.held) { trackEnd = 0; trackOn = false; if (!track.paused) track.pause(); showRest('Descanso em pausa'); return; }
+  /* Sem o player, o app se mistura à música em vez de interrompê-la. */
+  try { if (navigator.audioSession) navigator.audioSession.type = s.profile?.lockPlayer ? 'playback' : 'ambient'; } catch { /* opcional */ }
   if (!a && media) media.metadata = null;
   if (end === trackEnd) return;
   trackEnd = end;
-  if (left < 1 || s.profile?.lockSound === false) { trackOn = false; track.pause(); if (media) { media.metadata = null; media.playbackState = 'none'; } return; }
+  if (left < 1 || !s.profile?.lockPlayer) { trackOn = false; track.pause(); if (media) { media.metadata = null; media.playbackState = 'none'; } return; }
   const kind = !!s.profile?.sound;
   if (trackKind !== kind) { if (track.src) URL.revokeObjectURL(track.src); track.src = URL.createObjectURL(restTrack(kind)); trackKind = kind; }
   seekRest();
@@ -441,11 +443,11 @@ function planFields() {
   return `${f('goal', 'Objetivo', GOALS, GOALS[p.goal].hint)}<div class="two">${f('days', 'Dias por semana', Object.fromEntries(DAYS))}${f('minutes', 'Tempo', Object.fromEntries(MINS))}</div>${f('split', 'Divisão', splitMap(), E.splitOf(s).hint)}<button class="btn quiet" ${act('split-new')}>Criar minha divisão</button>${s.customSplits.some((x) => x.id === p.split) ? `<button class="btn quiet" ${act('split-edit', p.split)}>Editar esta divisão</button>` : ''}${f('variety', 'Variedade', VARIETY, VARIETY[p.variety].hint)}${f('level', 'Experiência', LEVELS)}<button class="btn quiet" ${act('sheet', 'focus')}>Priorizar ou excluir músculos</button>`;
 }
 function settings() {
-  const p = s.profile, flag = (k, l) => `<label class="switch"><input type="checkbox" data-flag="${k}" ${p[k] !== false ? 'checked' : ''}>${l}</label>`;
+  const p = s.profile, flag = (k, l, on = true) => `<label class="switch"><input type="checkbox" data-flag="${k}" ${p[k] ?? on ? 'checked' : ''}>${l}</label>`;
   return `<main><h1 hidden>Perfil</h1><div class="me"><button class="face" ${act('me-photo')} aria-label="Escolher sua foto">${s.me.photo ? `<img src="${esc(s.me.photo)}" alt="">` : icon('camera')}</button><div class="grow"><h2>${esc(s.me.name || 'Seu perfil')}</h2><p class="small muted">${plural(s.sessions.length, 'treino registrado', 'treinos registrados')}</p></div><button class="btn quiet mini" ${act('sheet', 'me')}>Editar</button></div><section class="card stack"><h2>Plano</h2>${planFields()}</section>
   <section class="card stack"><h2>Corpo</h2><div class="two">${field('p-weight', 'Peso (kg)', `<input id="p-weight" inputmode="decimal" data-profile="weight" value="${fmt(p.weight)}">`)}${field('p-sex', 'Sexo biológico', select('p-sex', 'data-profile="sex"', Object.fromEntries(SEX), p.sex))}</div></section>
   <section class="card stack"><h2>Academias</h2><ul class="list">${s.gyms.map((g) => `<li><button class="item" ${act('gym-edit', g.id)}><span class="grow"><strong>${esc(g.name)}</strong><br><span class="small muted">${plural(g.equipment.length, 'equipamento', 'equipamentos')}${g.id === s.gymId ? ' · em uso' : ''}</span></span>${icon('next', 'chev')}</button></li>`).join('')}</ul><button class="btn quiet" ${act('gym-new')}>Adicionar academia</button></section>
-  <section class="card"><h2>Durante o treino</h2>${flag('warmup', 'Incluir séries de aquecimento')}${flag('askEffort', 'Perguntar o esforço de cada exercício')}${flag('sound', 'Som no fim do descanso')}${flag('lockSound', 'Controlar o descanso na tela bloqueada')}<p class="small muted">Pode pausar a música de outro app durante o descanso.</p>${flag('autoplay', 'Tocar os vídeos sozinhos')}</section>
+  <section class="card"><h2>Durante o treino</h2>${flag('warmup', 'Incluir séries de aquecimento')}${flag('askEffort', 'Perguntar o esforço de cada exercício')}${flag('sound', 'Som no fim do descanso')}${flag('lockPlayer', 'Controlar o descanso na tela bloqueada', false)}<p class="small muted">Usa o player do celular, então pausa sua música durante o descanso. Desligado, a música continua e a contagem aparece só com o app aberto.</p>${flag('autoplay', 'Tocar os vídeos sozinhos')}</section>
   <section class="card stack"><h2>Seus dados</h2><p class="muted small">Cada mudança é salva na hora, só neste aparelho, com uma versão por dia dos últimos 14 dias. Guarde uma cópia em arquivo para o caso de trocar ou perder o aparelho.</p><p class="small">${s.backupAt ? `Última cópia em arquivo: ${date(s.backupAt)}` : 'Nenhuma cópia em arquivo ainda'}</p><button class="btn primary" ${act('export')}>Guardar cópia</button><button class="btn quiet" ${act('versions')}>Voltar a um dia anterior</button><button class="btn quiet" ${act('import')}>Restaurar cópia</button><button class="btn danger" ${act('sheet', 'wipe')}>Apagar tudo</button></section>
   <p class="small muted">As sugestões são estimativas e não substituem um profissional de saúde ou de educação física.</p></main>`;
 }
@@ -750,6 +752,7 @@ document.addEventListener('input', remember); document.addEventListener('click',
 
 if (s.profile && !s.next) s.next = E.nextWorkout(s);
 comeBack();
+syncRest();
 if (s.active && ui.work === null && ui.tab === 'treino' && !ui.ex && !ui.draft) ui.work = 'list';
 if (s.profile) { S.save(s); S.protect(); }
 else S.version('agora').then((d) => { if (!d || s.profile) return; D.registerCustom(d.custom); ui.form = null; commit(d); toast('Seus dados foram recuperados'); }, () => {});
