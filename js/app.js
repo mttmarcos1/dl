@@ -174,29 +174,74 @@ function dock() {
   const k = $('[data-kcal]'); if (k) k.textContent = `~${E.calories(s.profile.weight, mm)} kcal`;
   const el = $('[data-dock]'); if (!el || el.dataset.dock === 'start') return;
   const left = Math.ceil((a.restEnd - Date.now()) / 1000), e = a.exercises[ui.work], open = e && allSets(e).some((x) => !x.done);
-  const mode = left > 0 ? 'rest' : el.dataset.dock === 'list' ? 'finish' : open ? 'log' : 'next';
+  const mode = a.held ? 'held' : left > 0 ? 'rest' : el.dataset.dock === 'list' ? 'finish' : open ? 'log' : 'next';
   if (el.dataset.mode !== mode) {
     el.dataset.mode = mode;
-    el.innerHTML = { rest: `<div class="restbar"><strong class="small lime">Descanso</strong><button ${act('rest', -15)}>−15 s</button><span class="num" data-rest role="timer"></span><button ${act('rest', 15)}>+15 s</button>${round('stop', 'Pular descanso', 'rest', 0)}</div>`,
+    el.innerHTML = { held: `<div class="restbar"><button ${act('resume')}><strong class="lime">Retomar</strong></button><button ${act('rest', -15)}>−15 s</button><span class="num" data-rest role="timer"></span><button ${act('rest', 15)}>+15 s</button>${round('stop', 'Pular descanso', 'rest', 0)}</div>`,
+      rest: `<div class="restbar"><strong class="small lime">Descanso</strong><button ${act('rest', -15)}>−15 s</button><span class="num" data-rest role="timer"></span><button ${act('rest', 15)}>+15 s</button>${round('stop', 'Pular descanso', 'rest', 0)}</div>`,
       finish: `<button class="btn primary" ${act('finish')}>Terminar treino</button>`, log: `<button class="btn primary" ${act('log')}>Registrar série</button>${round('all', 'Registrar todas as séries', 'log-all')}`, next: `<button class="btn primary" ${act('onward')}>${a.exercises.some(openSets) ? 'Próximo exercício' : 'Ver treino'}</button>` }[mode];
   }
-  if (left > 0) $('[data-rest]').textContent = clock(left);
+  if (a.held) $('[data-rest]').textContent = clock(Math.ceil(a.held.left / 1000));
+  else if (left > 0) $('[data-rest]').textContent = clock(left);
 }
-/* O descanso vira uma faixa de áudio em silêncio que termina com o aviso: assim ele toca com a tela bloqueada. */
-const track = new Audio(); let trackEnd = 0, trackOn = false;
-function restTrack(sec) {
-  const rate = 8000, n = Math.round((sec + 0.7) * rate), b = new Uint8Array(44 + n).fill(128), v = new DataView(b.buffer), tag = (o, x) => [...x].forEach((c, i) => { b[o + i] = c.charCodeAt(0); });
+/* O descanso é uma faixa de áudio em silêncio que termina com o aviso. Enquanto ela toca, o celular mostra o player
+   na tela bloqueada, com o tempo e os botões. A faixa é sempre a mesma: mudar o descanso só muda o ponto dela. */
+const track = new Audio(), LEN = 900, TAIL = 1; let trackEnd = 0, trackOn = false, trackKind = null;
+function restTrack(sound) {
+  const rate = 8000, n = (LEN + TAIL) * rate, h = new Uint8Array(44), v = new DataView(h.buffer), tag = (o, x) => [...x].forEach((c, i) => { h[o + i] = c.charCodeAt(0); });
   tag(0, 'RIFF'); v.setUint32(4, 36 + n, true); tag(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); tag(36, 'data'); v.setUint32(40, n, true);
-  for (const at of [sec, sec + 0.24, sec + 0.48]) for (let i = 0; i < 0.16 * rate; i++) b[44 + Math.round(at * rate) + i] = 128 + 90 * Math.sin((i / rate) * 2 * Math.PI * 880);
-  return new Blob([b], { type: 'audio/wav' });
+  const quiet = new Uint8Array(rate).fill(128), tail = new Uint8Array(TAIL * rate).fill(128);
+  if (sound) for (const at of [0, 0.24, 0.48]) for (let i = 0; i < 0.16 * rate; i++) tail[Math.round(at * rate) + i] = 128 + 90 * Math.sin((i / rate) * 2 * Math.PI * 880);
+  return new Blob([h, ...Array(LEN).fill(quiet), tail], { type: 'audio/wav' });
 }
+const beginRest = (a, ms) => { const now = Date.now(); a.held = null; a.restEnd = ms ? now + ms : 0; a.restStart = now; };
+function moveRest(a, sec) {
+  if (!sec) { beginRest(a, 0); return; }
+  const max = LEN * 1000;
+  if (a.held) a.held.left = Math.min(max, Math.max(1000, a.held.left + sec * 1000));
+  else if (a.restEnd > Date.now()) a.restEnd = Math.min(Date.now() + max, Math.max(Date.now() + 1200, a.restEnd + sec * 1000));
+}
+function holdRest(a) { const now = Date.now(); if (!a.held && a.restEnd - now > 1000) { a.held = { left: a.restEnd - now, at: now }; a.restEnd = 0; } }
+function resumeRest(a) { const now = Date.now(); if (a.held) { a.restStart = (a.restStart || a.held.at) + now - a.held.at; a.restEnd = now + a.held.left; a.held = null; } }
+const media = navigator.mediaSession;
+/** O que vem depois do descanso, para ler sem desbloquear. */
+function upNext(a) {
+  const e = a.exercises[ui.work] && openSets(a.exercises[ui.work]) ? a.exercises[ui.work] : a.exercises.find(openSets), x = e && allSets(e).find((q) => !q.done);
+  return x ? `${BY_ID[e.id].name} · ${x.kg ? `${fmt(x.kg)} kg × ` : ''}${x.reps}${x.kg ? '' : ' repetições'}` : a.name;
+}
+function showRest(title) {
+  if (!media || !window.MediaMetadata) return;
+  const a = s.active; if (!a) { media.metadata = null; return; }
+  media.metadata = new MediaMetadata({ title, artist: upNext(a), album: a.name, artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  const now = a.held ? a.held.at : Date.now(), left = Math.max(0, a.held ? a.held.left : a.restEnd - now) / 1000, gone = Math.max(0, now - (a.restStart || now)) / 1000;
+  media.playbackState = a.held ? 'paused' : 'playing';
+  try { if (left) media.setPositionState({ duration: gone + left, position: gone, playbackRate: 1 }); } catch { /* aparelho sem barra de tempo */ }
+}
+const seekRest = () => { const left = (trackEnd - Date.now()) / 1000; if (left > 0) track.currentTime = LEN - Math.min(LEN, left); };
+track.addEventListener('loadedmetadata', seekRest);
 function syncRest() {
-  const end = s.active?.restEnd || 0; if (end === trackEnd) return;
-  trackEnd = end; trackOn = false; track.pause(); if (track.src) URL.revokeObjectURL(track.src);
-  const left = (end - Date.now()) / 1000; if (left < 1 || !s.profile?.sound || s.profile.lockSound === false) return;
-  track.src = URL.createObjectURL(restTrack(left)); track.play().then(() => { trackOn = true; }, () => {});
-  if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({ title: 'Descanso', artist: s.active.name });
+  const a = s.active, end = a?.restEnd || 0, left = (end - Date.now()) / 1000;
+  if (a?.held) { trackEnd = 0; trackOn = false; if (!track.paused) track.pause(); showRest('Descanso em pausa'); return; }
+  if (!a && media) media.metadata = null;
+  if (end === trackEnd) return;
+  trackEnd = end;
+  if (left < 1 || s.profile?.lockSound === false) { trackOn = false; track.pause(); if (media) { media.metadata = null; media.playbackState = 'none'; } return; }
+  const kind = !!s.profile?.sound;
+  if (trackKind !== kind) { if (track.src) URL.revokeObjectURL(track.src); track.src = URL.createObjectURL(restTrack(kind)); trackKind = kind; }
+  seekRest();
+  if (track.paused) track.play().then(() => { trackOn = true; showRest('Descanso'); }, () => { trackOn = false; });
+  showRest('Descanso');
 }
+track.addEventListener('ended', () => { trackOn = false; if (s.active && !s.active.held && !s.active.restEnd) { showRest('Hora da próxima série'); if (media) media.playbackState = 'paused'; } });
+/** Muda o descanso a partir da tela bloqueada, sem depender da tela aberta no app. */
+function fromLock(fn) { if (!s.active) return; const a = structuredClone(s.active); fn(a); commit({ ...s, active: a }, false); dock(); }
+const onLock = (name, fn) => { try { media?.setActionHandler(name, fn); } catch { /* botão que este aparelho não tem */ } };
+onLock('seekbackward', (d) => fromLock((a) => moveRest(a, -(d?.seekOffset || 15))));
+onLock('seekforward', (d) => fromLock((a) => moveRest(a, d?.seekOffset || 15)));
+onLock('pause', () => fromLock(holdRest));
+onLock('play', () => fromLock(resumeRest));
+onLock('stop', () => fromLock((a) => beginRest(a, 0)));
+onLock('seekto', (d) => fromLock((a) => { if (a.restEnd > Date.now()) a.restEnd = Math.max(Date.now() + 1200, a.restEnd - (d.seekTime * 1000 - (Date.now() - a.restStart))); }));
 let audio;
 function beep() {
   navigator.vibrate?.([200, 100, 200]);
@@ -223,12 +268,12 @@ function check(i, list, j) {
   let ask = false, moved = false;
   editW((a) => {
     const e = a.exercises[i], x = e[list][j]; x.done = !x.done;
-    if (!x.done) { a.restEnd = 0; return; }
+    if (!x.done) { beginRest(a, 0); return; }
     if (!(x.reps > 0)) { x.done = false; toast('Informe as repetições antes de marcar.'); return; }
-    if (list === 'warm') { a.restEnd = Date.now() + 45000; return; }
+    if (list === 'warm') { beginRest(a, 45000); return; }
     const next = e.sets[j + 1], p = e.ss ? a.exercises.findIndex((q, k) => k !== i && q.ss === e.ss) : -1, partner = a.exercises[p];
     const goPartner = partner && openSets(partner) && doneCount(partner) < doneCount(e);
-    a.restEnd = goPartner || (next?.drop && !next.done) || a.exercises.every((q) => !openSets(q)) ? 0 : Date.now() + e.target.rest * 1000;
+    beginRest(a, goPartner || (next?.drop && !next.done) || a.exercises.every((q) => !openSets(q)) ? 0 : e.target.rest * 1000);
     if (!openSets(e)) ask = s.profile.askEffort && e.rir == null;
     if (ask) return;
     if (goPartner) { ui.work = p; moved = true; } else if (!openSets(e)) { onward(a, i); moved = true; } else if (partner && openSets(partner)) { ui.work = Math.min(i, p); moved = ui.work !== i; }
@@ -400,7 +445,7 @@ function settings() {
   return `<main><h1 hidden>Perfil</h1><div class="me"><button class="face" ${act('me-photo')} aria-label="Escolher sua foto">${s.me.photo ? `<img src="${esc(s.me.photo)}" alt="">` : icon('camera')}</button><div class="grow"><h2>${esc(s.me.name || 'Seu perfil')}</h2><p class="small muted">${plural(s.sessions.length, 'treino registrado', 'treinos registrados')}</p></div><button class="btn quiet mini" ${act('sheet', 'me')}>Editar</button></div><section class="card stack"><h2>Plano</h2>${planFields()}</section>
   <section class="card stack"><h2>Corpo</h2><div class="two">${field('p-weight', 'Peso (kg)', `<input id="p-weight" inputmode="decimal" data-profile="weight" value="${fmt(p.weight)}">`)}${field('p-sex', 'Sexo biológico', select('p-sex', 'data-profile="sex"', Object.fromEntries(SEX), p.sex))}</div></section>
   <section class="card stack"><h2>Academias</h2><ul class="list">${s.gyms.map((g) => `<li><button class="item" ${act('gym-edit', g.id)}><span class="grow"><strong>${esc(g.name)}</strong><br><span class="small muted">${plural(g.equipment.length, 'equipamento', 'equipamentos')}${g.id === s.gymId ? ' · em uso' : ''}</span></span>${icon('next', 'chev')}</button></li>`).join('')}</ul><button class="btn quiet" ${act('gym-new')}>Adicionar academia</button></section>
-  <section class="card"><h2>Durante o treino</h2>${flag('warmup', 'Incluir séries de aquecimento')}${flag('askEffort', 'Perguntar o esforço de cada exercício')}${flag('sound', 'Som no fim do descanso')}${flag('lockSound', 'Tocar o aviso com a tela bloqueada')}<p class="small muted">Pode pausar a música de outro app durante o descanso.</p>${flag('autoplay', 'Tocar os vídeos sozinhos')}</section>
+  <section class="card"><h2>Durante o treino</h2>${flag('warmup', 'Incluir séries de aquecimento')}${flag('askEffort', 'Perguntar o esforço de cada exercício')}${flag('sound', 'Som no fim do descanso')}${flag('lockSound', 'Controlar o descanso na tela bloqueada')}<p class="small muted">Pode pausar a música de outro app durante o descanso.</p>${flag('autoplay', 'Tocar os vídeos sozinhos')}</section>
   <section class="card stack"><h2>Seus dados</h2><p class="muted small">Cada mudança é salva na hora, só neste aparelho, com uma versão por dia dos últimos 14 dias. Guarde uma cópia em arquivo para o caso de trocar ou perder o aparelho.</p><p class="small">${s.backupAt ? `Última cópia em arquivo: ${date(s.backupAt)}` : 'Nenhuma cópia em arquivo ainda'}</p><button class="btn primary" ${act('export')}>Guardar cópia</button><button class="btn quiet" ${act('versions')}>Voltar a um dia anterior</button><button class="btn quiet" ${act('import')}>Restaurar cópia</button><button class="btn danger" ${act('sheet', 'wipe')}>Apagar tudo</button></section>
   <p class="small muted">As sugestões são estimativas e não substituem um profissional de saúde ou de educação física.</p></main>`;
 }
@@ -530,7 +575,8 @@ const A = {
   log: () => { const i = ui.work, e = s.active.exercises[i], w = (e.warm || []).findIndex((x) => !x.done); if (w >= 0) check(i, 'warm', w); else check(i, 'sets', e.sets.findIndex((x) => !x.done)); },
   'log-all': () => { const i = ui.work; if (s.active.exercises[i].sets.some((x) => !(x.reps > 0))) { toast('Informe as repetições antes de marcar.'); return; } editW((a) => { const e = a.exercises[i], n = e.sets.length - 1; (e.warm || []).forEach((x) => { x.done = true; }); e.sets.forEach((x, j) => { if (j < n) x.done = true; }); e.sets[n].done = false; }, false); check(i, 'sets', s.active.exercises[i].sets.length - 1); },
   onward: () => { onward(s.active, ui.work); render(); scrollTo(0, 0); },
-  rest: (v) => { editW((a) => { a.restEnd = +v ? a.restEnd + v * 1000 : 0; }, false); dock(); },
+  rest: (v) => { editW((a) => moveRest(a, +v), false); dock(); },
+  resume: () => { editW(resumeRest, false); dock(); },
   'rest-set': (v) => { const i = ui.work; closeSheet(); editW((a) => { a.exercises[i].target.rest = +pair(v)[1]; }); },
   nowarm: (i) => editW((a) => { a.exercises[i].warm = []; }),
   'set+': (i) => editW((a) => { const e = a.exercises[i], l = e.sets[e.sets.length - 1]; e.sets.push({ kg: l.kg, reps: l.reps, done: false }); e.rir = null; }),
